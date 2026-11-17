@@ -1,0 +1,1 @@
+"""Briefing report generation module."""
