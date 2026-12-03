@@ -1,1 +1,15 @@
-"""Abstract NLP model base module."""
+"""Abstract base class for NLP models."""
+
+from abc import ABC, abstractmethod
+from typing import Mapping
+
+
+ModelOutput = Mapping[str, object]
+
+
+class BaseNLPModel(ABC):
+    """Common contract for text-processing models."""
+
+    @abstractmethod
+    def process(self, text: str) -> ModelOutput:
+        """Process text and return named features."""

@@ -1,22 +1,28 @@
-from faster_whisper import WhisperModel
-import time
+"""Whisper implementation of the audio ASR model."""
 
-model_size = "small"
+from dispatchshield.models.audio.audio_asr_model import AudioASRModel
+from dispatchshield.models.audio.audio_engine import IAudioEngine
+from dispatchshield.models.audio.whisper_audio_utils import prepare_whisper_features
+from dispatchshield.models.base_audio_model import AudioInput, ModelOutput
 
-# Run on GPU with FP16
-#model = WhisperModel(model_size, device="cuda", compute_type="float16")
 
-# or run on GPU with INT8
-#model = WhisperModel(model_size, device="cuda", compute_type="int8_float16")
-# or run on CPU with INT8
-model = WhisperModel(model_size, device="cpu", compute_type="int8")
+class WhisperASRModel(AudioASRModel):
+    """Transcribes audio using the transcription model supplied by an engine."""
 
-t0 = time.time()
-segments, info = model.transcribe("audioTest.mp3", beam_size=1)
-t1 = time.time()
-print("Detected language '%s' with probability %f" % (info.language, info.language_probability))
+    def __init__(self, audio_engine: IAudioEngine) -> None:
+        self._audio_engine = audio_engine
 
-for segment in segments:
-    print("[%.2fs -> %.2fs] %s" % (segment.start, segment.end, segment.text))
+    def process(self, audio: AudioInput) -> ModelOutput:
+        import torch
 
-print(f"Pure Inference Time: {t1 - t0:.2f} seconds")
+        model, processor, device = self._audio_engine.get_transcription_model()
+        input_features = prepare_whisper_features(audio, processor, device)
+        with torch.inference_mode():
+            generated_ids = model.generate(input_features, num_beams=1)
+            transcripts = processor.batch_decode(
+                generated_ids,
+                skip_special_tokens=True,
+            )
+        return {
+            "transcript": " ".join(text.strip() for text in transcripts).strip()
+        }

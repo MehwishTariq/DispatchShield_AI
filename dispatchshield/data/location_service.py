@@ -1,1 +1,0 @@
-"""Emergency location service module."""
