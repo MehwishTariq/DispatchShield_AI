@@ -15,3 +15,4 @@ env/
 # Downloaded Whisper model assets and Hugging Face cache
 dispatchshield/models/audio/whisper_model/fine_tuned_config/huggingface_cache/
 dispatchshield/models/audio/whisper_model/fine_tuned_config/whisper_small_multitask/
+/.vscode
