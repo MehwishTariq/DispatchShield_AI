@@ -141,7 +141,10 @@ class WhisperEngine(IAudioEngine):
             for filename in ("model.safetensors", "pytorch_model.bin")
         )
         has_processor = (
-            (self._model_dir / "preprocessor_config.json").is_file()
+            any(
+                (self._model_dir / filename).is_file()
+                for filename in ("preprocessor_config.json", "processor_config.json")
+            )
             and (
                 (self._model_dir / "tokenizer.json").is_file()
                 or (self._model_dir / "vocab.json").is_file()

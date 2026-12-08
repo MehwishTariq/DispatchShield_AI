@@ -2,9 +2,9 @@
 
 from typing import Mapping
 
-from dispatchshield.domain.results import BriefingReport
+from dispatchshield.domain.results import BriefingReport, PriorityPrediction
 from dispatchshield.reporting.report_schemas import BriefingReportJSON
-from dispatchshield.utilities import as_percentage, priority_tier_from_score
+from dispatchshield.utilities import as_percentage
 
 
 class ReportGenerator:
@@ -13,7 +13,7 @@ class ReportGenerator:
     def generate(
         self,
         features: Mapping[str, object],
-        priority_score: float,
+        priority_prediction: PriorityPrediction,
     ) -> BriefingReport:
         """Create a briefing report from extracted features and priority."""
         summary_value = features.get("transcript") or features.get("text") or ""
@@ -22,9 +22,9 @@ class ReportGenerator:
             summary = "Incident processed; no text summary was available."
         return BriefingReport(
             summary=summary,
-            priority_score=priority_score,
+            priority_probability=priority_prediction.priority_probability,
             details=dict(features),
-            priority_tier=priority_tier_from_score(priority_score),
+            priority_tier=priority_prediction.priority_tier,
             requires_human_dispatcher_review=bool(
                 features.get("requires_human_dispatcher_review", False)
             ),
@@ -44,6 +44,7 @@ class ReportGenerator:
             "vision_confidence",
             "confidence",
             "requires_human_dispatcher_review",
+            "extracted_text_info",
         }
         additional_details = {
             key: value
@@ -62,7 +63,11 @@ class ReportGenerator:
             else None
         )
 
-        return {
+        priority_probability_percent = as_percentage(report.priority_probability)
+        if priority_probability_percent is None:
+            raise ValueError("Priority probability must be present in a report.")
+
+        serialized_report: BriefingReportJSON = {
             "summary": report.summary,
             "audio": {
                 "transcript": details.get("transcript"),
@@ -79,13 +84,27 @@ class ReportGenerator:
                     details.get("vision_confidence")
                 ),
             },
-            "combined": {
-                "confidence_percent": as_percentage(details.get("confidence")),
-                "priority_score_percent": round(report.priority_score * 100, 2),
-                "priority_tier": report.priority_tier,
-                "requires_human_dispatcher_review": (
-                    report.requires_human_dispatcher_review
-                ),
-            },
+            "priority_probability_percent": priority_probability_percent,
+            "priority_tier": report.priority_tier,
+            "requires_human_dispatcher_review": (
+                report.requires_human_dispatcher_review
+            ),
             "additional_details": additional_details,
         }
+        extracted_text_info = details.get("extracted_text_info")
+        if extracted_text_info is not None:
+            if not isinstance(extracted_text_info, Mapping):
+                raise TypeError("Extracted text info must be a mapping or None.")
+            for name in (
+                "source",
+                "incident_type",
+                "setting",
+                "location_mentions",
+                "trapped",
+                "injuries",
+                "urgent_cues",
+                "raw_text",
+            ):
+                if name in extracted_text_info:
+                    serialized_report[name] = extracted_text_info[name]
+        return serialized_report

@@ -1,7 +1,11 @@
 """Reusable helpers shared across DispatchShield components."""
 
 import math
+from numbers import Real
 from typing import Any, Mapping, Optional
+
+
+_DISTRESS_LEVEL_CODES = {"low": 0, "medium": 1, "high": 2}
 
 
 def as_percentage(value: object) -> Optional[float]:
@@ -15,25 +19,49 @@ def as_percentage(value: object) -> Optional[float]:
     return round(float(value) * 100, 2)
 
 
-def priority_tier_from_score(priority_score: float) -> str:
-    """Map a normalized priority score to its P1-P4 tier."""
-    if priority_score >= 0.875:
-        return "P1"
-    if priority_score >= 0.625:
-        return "P2"
-    if priority_score >= 0.375:
-        return "P3"
-    return "P4"
-
-
-def normalized_feature(features: Mapping[str, object], name: str) -> float:
-    """Read and validate a normalized numeric model feature."""
+def normalized_feature(
+    features: Mapping[str, object],
+    name: str,
+    allow_missing: bool = False,
+) -> float:
+    """Read a normalized numeric feature, optionally preserving missing values."""
     value = features.get(name)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if value is None:
+        if allow_missing:
+            return math.nan
         raise ValueError(f"Priority features must include numeric '{name}'.")
-    if not 0 <= value <= 1:
-        raise ValueError(f"Priority feature '{name}' must be between 0 and 1.")
-    return float(value)
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError(f"Priority features must include numeric '{name}'.")
+
+    numeric_value = float(value)
+    if math.isnan(numeric_value) and allow_missing:
+        return numeric_value
+    if not math.isfinite(numeric_value) or not 0 <= numeric_value <= 1:
+        raise ValueError(
+            f"Priority feature '{name}' must be finite and between 0 and 1."
+        )
+    return numeric_value
+
+
+def distress_level_code(value: object) -> Optional[int]:
+    """Convert a distress label or class code to its model input code."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        code = _DISTRESS_LEVEL_CODES.get(value.strip().casefold())
+        if code is not None:
+            return code
+    elif not isinstance(value, bool) and isinstance(value, Real):
+        numeric_value = float(value)
+        if math.isnan(numeric_value):
+            return None
+        if (
+            math.isfinite(numeric_value)
+            and numeric_value.is_integer()
+            and int(numeric_value) in (0, 1, 2)
+        ):
+            return int(numeric_value)
+    raise ValueError("Distress level must be Low, Medium, High, 0, 1, 2, or missing.")
 
 
 def prepare_for_inference(model: Any, classifier: Any, device: str) -> None:

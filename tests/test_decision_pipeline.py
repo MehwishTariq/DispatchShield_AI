@@ -1,51 +1,141 @@
 import io
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
-from dispatchshield.domain.results import IncidentPayload
-from dispatchshield.application import generate_briefing, main
+from dispatchshield.domain.results import IncidentPayload, PriorityPrediction
+from dispatchshield.application import _build_pipeline, main
 from dispatchshield.engine.details_extractor import DetailsExtractor
-from dispatchshield.engine.priority_assigner import PriorityAssigner
-from dispatchshield.engine.strategies.emergency_math_model import EmergencyMathModel
+from dispatchshield.engine.shield_guardrail import ShieldGuardrail
 from dispatchshield.models.base_audio_model import AudioInput, BaseAudioModel, ModelOutput
+from dispatchshield.models.nlp.distilbert_nlp_model import DistilBERTNERModel
 from dispatchshield.pipeline.pipeline_manager import PipelineManager
 from dispatchshield.reporting.report_generator import ReportGenerator
+from dispatchshield.models.audio.whisper_model.whisper_asr_model import WhisperASRModel
 from dispatchshield.models.audio.whisper_model.whisper_engine import WhisperEngine
 
 
 class DecisionPipelineTests(unittest.TestCase):
+    def test_application_composes_nlp_model_for_text_input(self) -> None:
+        with patch("dispatchshield.application.DistilBERTNERModel") as model_factory:
+            pipeline = _build_pipeline(IncidentPayload(text="Smoke in a building"))
+
+        model_factory.assert_called_once_with()
+        self.assertEqual(pipeline._nlp_models, [model_factory.return_value])
+
     def test_whisper_engine_defaults_to_bundled_audio_assets(self) -> None:
         engine = WhisperEngine()
 
         self.assertTrue(engine._classifier_checkpoint.is_file())
 
+    def test_whisper_engine_recognizes_saved_processor_config_formats(self) -> None:
+        for processor_config in ("preprocessor_config.json", "processor_config.json"):
+            with self.subTest(processor_config=processor_config):
+                with TemporaryDirectory() as directory:
+                    model_dir = Path(directory) / "whisper_small_multitask"
+                    model_dir.mkdir()
+                    for filename in (
+                        "config.json",
+                        "model.safetensors",
+                        processor_config,
+                        "tokenizer.json",
+                        "distress_classifier.pt",
+                    ):
+                        (model_dir / filename).touch()
+
+                    self.assertTrue(
+                        WhisperEngine(models_dir=Path(directory))._has_saved_model()
+                    )
+
+    def test_whisper_asr_uses_explicit_task_and_disables_bpe_cleanup(self) -> None:
+        model = Mock()
+        model.generate.return_value = ["generated tokens"]
+        processor = Mock()
+        processor.batch_decode.return_value = [" Smoke in the kitchen. "]
+        engine = Mock()
+        engine.get_transcription_model.return_value = (model, processor, "cpu")
+
+        with patch(
+            "dispatchshield.models.audio.whisper_model.whisper_asr_model.prepare_whisper_features",
+            return_value="features",
+        ):
+            result = WhisperASRModel(engine).process(Path("incident.wav"))
+
+        model.generate.assert_called_once_with(
+            "features",
+            num_beams=1,
+            task="transcribe",
+        )
+        processor.batch_decode.assert_called_once_with(
+            ["generated tokens"],
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        self.assertEqual(result["transcript"], "Smoke in the kitchen.")
+
     def test_application_generates_report_for_text_only_incident(self) -> None:
-        report = generate_briefing(IncidentPayload(text="Smoke in the kitchen"))
+        payload = IncidentPayload(text="Smoke in the kitchen")
+        zero_shot = Mock(
+            side_effect=lambda text, candidate_labels, **kwargs: {
+                "labels": candidate_labels,
+                "scores": [0.9] + [0.1] * (len(candidate_labels) - 1),
+            }
+        )
+        text_model = DistilBERTNERModel(
+            device="cpu",
+            zero_shot_classifier=zero_shot,
+            ner_pipeline=Mock(return_value=[]),
+        )
+        report = PipelineManager(nlp_models=[text_model]).process(payload)
 
         self.assertEqual(report.summary, "Smoke in the kitchen")
         self.assertEqual(report.priority_tier, "P4")
         self.assertTrue(report.requires_human_dispatcher_review)
 
+    def test_pipeline_skips_nlp_models_for_blank_text(self) -> None:
+        pipeline_factory = Mock()
+        text_model = DistilBERTNERModel(
+            device="cpu",
+            pipeline_factory=pipeline_factory,
+        )
+        nlp_model = Mock()
+        pipeline = PipelineManager(
+            nlp_models=[nlp_model, text_model],
+        )
+
+        pipeline.process(IncidentPayload(text=" "))
+
+        pipeline_factory.assert_not_called()
+        nlp_model.process.assert_not_called()
+
     def test_running_without_arguments_prompts_for_inputs(self) -> None:
         output = io.StringIO()
-        report = ReportGenerator().generate({}, 0.25)
+        errors = io.StringIO()
+        report = ReportGenerator().generate(
+            {},
+            PriorityPrediction(priority_probability=0.65, priority_tier="P4"),
+        )
         with (
             patch(
                 "builtins.input",
-                side_effect=["", "testdata\\fireTest3.jpeg", ""],
+                side_effect=["", '"testdata\\fireTest3.jpeg"', ""],
             ),
             patch(
-                "dispatchshield.application.generate_briefing",
-                return_value=report,
-            ) as generate,
+                "dispatchshield.application._build_pipeline",
+            ) as build_pipeline,
             redirect_stdout(output),
+            redirect_stderr(errors),
         ):
+            build_pipeline.return_value.process.return_value = report
             result = main([])
 
         self.assertEqual(result, 0)
-        generate.assert_called_once_with(
+        build_pipeline.assert_called_once_with(
+            IncidentPayload(image=Path("testdata\\fireTest3.jpeg"))
+        )
+        build_pipeline.return_value.process.assert_called_once_with(
             IncidentPayload(image=Path("testdata\\fireTest3.jpeg"))
         )
         self.assertIn("Enter an audio file path", output.getvalue())
@@ -53,7 +143,63 @@ class DecisionPipelineTests(unittest.TestCase):
         self.assertIn("Provide at least one input", output.getvalue())
         self.assertIn('"priority_tier": "P4"', output.getvalue())
 
-    def test_report_json_groups_modality_and_combined_values(self) -> None:
+    def test_application_reports_processing_duration_separately_from_json(self) -> None:
+        output = io.StringIO()
+        errors = io.StringIO()
+        event_order = []
+        timer_values = iter((5.0, 6.25))
+        report = ReportGenerator().generate(
+            {},
+            PriorityPrediction(priority_probability=0.65, priority_tier="P4"),
+        )
+
+        def build_pipeline(_payload):
+            event_order.append("models-loaded")
+            return pipeline
+
+        def read_timer():
+            event_order.append(
+                "timer-started"
+                if "timer-started" not in event_order
+                else "timer-stopped"
+            )
+            return next(timer_values)
+
+        pipeline = Mock()
+        pipeline.process.side_effect = lambda payload: (
+            event_order.append("inference") or report
+        )
+
+        with (
+            patch(
+                "dispatchshield.application._build_pipeline",
+                side_effect=build_pipeline,
+            ) as build_pipeline_mock,
+            patch(
+                "dispatchshield.application.time.perf_counter",
+                side_effect=read_timer,
+            ),
+            redirect_stdout(output),
+            redirect_stderr(errors),
+        ):
+            result = main(["--text", "Smoke in the kitchen"])
+
+        self.assertEqual(result, 0)
+        build_pipeline_mock.assert_called_once_with(
+            IncidentPayload(text="Smoke in the kitchen")
+        )
+        pipeline.process.assert_called_once_with(
+            IncidentPayload(text="Smoke in the kitchen")
+        )
+        self.assertEqual(
+            event_order,
+            ["models-loaded", "timer-started", "inference", "timer-stopped"],
+        )
+        self.assertIn('"priority_tier": "P4"', output.getvalue())
+        self.assertNotIn("Processing completed", output.getvalue())
+        self.assertIn("Processing completed in 1.25 seconds.", errors.getvalue())
+
+    def test_report_json_groups_modality_and_exposes_priority_fields(self) -> None:
         report = ReportGenerator().generate(
             {
                 "transcript": "Smoke detected",
@@ -67,7 +213,7 @@ class DecisionPipelineTests(unittest.TestCase):
                 "requires_human_dispatcher_review": False,
                 "entities": ["smoke"],
             },
-            1.0,
+            PriorityPrediction(priority_probability=0.92, priority_tier="P1"),
         )
 
         report_dict = ReportGenerator.to_dict(report)
@@ -78,15 +224,18 @@ class DecisionPipelineTests(unittest.TestCase):
         )
         self.assertEqual(report_dict["vision"]["severity_percent"], 100.0)
         self.assertEqual(report_dict["vision"]["vision_confidence_percent"], 70.0)
-        self.assertEqual(report_dict["combined"]["confidence_percent"], 75.0)
-        self.assertEqual(report_dict["combined"]["priority_score_percent"], 100.0)
-        self.assertEqual(report_dict["combined"]["priority_tier"], "P1")
+        self.assertEqual(
+            report_dict["priority_probability_percent"], 92.0
+        )
+        self.assertNotIn("combined", report_dict)
+        self.assertEqual(report_dict["priority_tier"], "P1")
+        self.assertFalse(report_dict["requires_human_dispatcher_review"])
         self.assertEqual(report_dict["additional_details"], {"entities": ["smoke"]})
 
     def test_report_uses_fallback_summary_when_text_is_missing(self) -> None:
         report = ReportGenerator().generate(
             {"transcript": None, "text": None},
-            0.25,
+            PriorityPrediction(priority_probability=0.65, priority_tier="P4"),
         )
 
         self.assertEqual(
@@ -107,34 +256,67 @@ class DecisionPipelineTests(unittest.TestCase):
         self.assertNotIn("S_vis", features)
         self.assertEqual(features["confidence"], 0.8)
 
-    def test_priority_tiers_and_precedence(self) -> None:
-        model = EmergencyMathModel()
-        self.assertEqual(
-            model.priority_tier({"distress_level": "High", "severity": 0.6}), "P1"
-        )
-        self.assertEqual(model.priority_tier({"severity": 0.8}), "P1")
-        self.assertEqual(
-            model.priority_tier({"distress_level": "Medium", "severity": 0.5}), "P2"
-        )
-        self.assertEqual(
-            model.priority_tier({"distress_level": "Medium", "severity": 0.4}), "P3"
-        )
-        self.assertEqual(
-            model.priority_tier({"distress_level": "Low", "severity": 0.4}), "P4"
-        )
+    def test_any_audio_vision_severity_mismatch_requires_review(self) -> None:
+        for distress_level, severity_label in (
+            ("Low", "Medium"),
+            ("Medium", "High"),
+            ("Low", "High"),
+        ):
+            with self.subTest(
+                distress_level=distress_level,
+                severity_label=severity_label,
+            ):
+                features: dict[str, object] = {
+                    "distress_level": distress_level,
+                    "severity_label": severity_label,
+                }
 
-    def test_low_confidence_is_reported_for_human_review(self) -> None:
-        features = {"distress_level": "High", "severity": None, "confidence": 0.64}
-        score = PriorityAssigner().assign(features)
+                ShieldGuardrail().verify(features, 0.9)
 
-        self.assertEqual(score, 1.0)
-        self.assertTrue(features["requires_human_dispatcher_review"])
+                self.assertTrue(features["requires_human_dispatcher_review"])
 
-    def test_confidence_at_threshold_does_not_require_review(self) -> None:
-        features = {"distress_level": "Low", "severity": 0.2, "confidence": 0.65}
-        PriorityAssigner().assign(features)
+    def test_review_uses_modality_agreement_instead_of_confidence(self) -> None:
+        features = {
+            "distress_level": 2,
+            "severity_label": " High ",
+            "confidence": 0.1,
+        }
+
+        ShieldGuardrail().verify(features, 0.9)
 
         self.assertFalse(features["requires_human_dispatcher_review"])
+
+    def test_missing_modality_requires_human_review(self) -> None:
+        for features in (
+            {"distress_level": "High", "confidence": 0.99},
+            {"severity_label": "Low", "confidence": 0.99},
+            {},
+        ):
+            with self.subTest(features=features):
+                ShieldGuardrail().verify(features, 0.9)
+
+                self.assertTrue(features["requires_human_dispatcher_review"])
+
+    def test_numeric_vision_severity_is_compared_to_audio_level(self) -> None:
+        features: dict[str, object] = {
+            "distress_level": "Medium",
+            "severity": 1.0,
+        }
+
+        ShieldGuardrail().verify(features, 0.9)
+
+        self.assertTrue(features["requires_human_dispatcher_review"])
+
+    def test_report_uses_predicted_tier_and_probability(self) -> None:
+        report = ReportGenerator().generate(
+            {},
+            PriorityPrediction(priority_probability=0.25, priority_tier="P1"),
+        )
+
+        self.assertEqual(report.priority_probability, 0.25)
+        self.assertEqual(report.priority_tier, "P1")
+        report_dict = ReportGenerator.to_dict(report)
+        self.assertEqual(report_dict["priority_probability_percent"], 25.0)
 
     def test_pipeline_returns_tier_and_handles_audio_only_input(self) -> None:
         class AudioModel(BaseAudioModel):
@@ -146,13 +328,26 @@ class DecisionPipelineTests(unittest.TestCase):
                     "distress_confidence": 0.9,
                 }
 
-        report = PipelineManager(audio_models=[AudioModel()]).process(
-            IncidentPayload(audio="incident.wav")
+        zero_shot = Mock(
+            side_effect=lambda text, candidate_labels, **kwargs: {
+                "labels": candidate_labels,
+                "scores": [0.9] + [0.1] * (len(candidate_labels) - 1),
+            }
         )
+        text_model = DistilBERTNERModel(
+            device="cpu",
+            zero_shot_classifier=zero_shot,
+            ner_pipeline=Mock(return_value=[]),
+        )
+        report = PipelineManager(
+            audio_models=[AudioModel()],
+            nlp_models=[text_model],
+        ).process(IncidentPayload(audio="incident.wav"))
 
         self.assertEqual(report.priority_tier, "P1")
-        self.assertEqual(report.priority_score, 1.0)
-        self.assertFalse(report.requires_human_dispatcher_review)
+        self.assertGreaterEqual(report.priority_probability, 0.0)
+        self.assertLessEqual(report.priority_probability, 1.0)
+        self.assertTrue(report.requires_human_dispatcher_review)
         self.assertIsNone(report.details["severity"])
 
 

@@ -18,10 +18,15 @@ class WhisperASRModel(AudioASRModel):
         model, processor, device = self._audio_engine.get_transcription_model()
         input_features = prepare_whisper_features(audio, processor, device)
         with torch.inference_mode():
-            generated_ids = model.generate(input_features, num_beams=1)
+            generated_ids = model.generate(
+                input_features,
+                num_beams=1,
+                task="transcribe",
+            )
             transcripts = processor.batch_decode(
                 generated_ids,
                 skip_special_tokens=True,
+                clean_up_tokenization_spaces=False,
             )
         return {
             "transcript": " ".join(text.strip() for text in transcripts).strip()

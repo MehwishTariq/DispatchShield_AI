@@ -8,6 +8,10 @@ from dispatchshield.engine.priority_assigner import PriorityAssigner
 from dispatchshield.models.base_audio_model import BaseAudioModel
 from dispatchshield.models.base_nlp_model import BaseNLPModel
 from dispatchshield.models.base_vision_model import BaseVisionModel
+from dispatchshield.models.nlp.distilbert_nlp_model import (
+    DistilBERTNERModel,
+    TextSource,
+)
 from dispatchshield.reporting.report_generator import ReportGenerator
 
 
@@ -46,12 +50,25 @@ class PipelineManager:
             for model in self._vision_models:
                 model_outputs.append(dict(model.process(payload.image)))
 
-        text = transcript or payload.text
+        if transcript is not None and (
+            len(transcript.strip()) >= 2 or payload.text is None
+        ):
+            text = transcript
+            text_source: TextSource = "transcript"
+        else:
+            text = payload.text
+            text_source = "direct_text"
         if text is not None:
             for model in self._nlp_models:
-                model_outputs.append(dict(model.process(text)))
+                if isinstance(model, DistilBERTNERModel):
+                    output = model.process_with_source(text, text_source)
+                elif len(text.strip()) >= 2:
+                    output = model.process(text)
+                else:
+                    continue
+                model_outputs.append(dict(output))
 
         raw_features = self._details_extractor.extract(payload, model_outputs)
         features = raw_features.as_dict()
-        priority_score = self._priority_assigner.assign(features)
-        return self._report_generator.generate(features, priority_score)
+        priority_prediction = self._priority_assigner.assign(features)
+        return self._report_generator.generate(features, priority_prediction)

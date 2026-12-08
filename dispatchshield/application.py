@@ -3,23 +3,21 @@
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Optional, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dispatchshield.domain.results import BriefingReport, IncidentPayload
-from dispatchshield.models.base_nlp_model import BaseNLPModel
+from dispatchshield.domain.results import IncidentPayload
+from dispatchshield.models.nlp.distilbert_nlp_model import DistilBERTNERModel
 from dispatchshield.pipeline.pipeline_manager import PipelineManager
 from dispatchshield.reporting.report_generator import ReportGenerator
 
 
-def generate_briefing(
-    payload: IncidentPayload,
-    nlp_models: Sequence[BaseNLPModel] = (),
-) -> BriefingReport:
-    """Load models for provided modalities and return the resulting report."""
+def _build_pipeline(payload: IncidentPayload) -> PipelineManager:
+    """Load the required models and build their incident-processing pipeline."""
     audio_models = []
     if payload.audio is not None:
         from dispatchshield.models.audio.whisper_model.whisper_asr_model import (
@@ -46,12 +44,25 @@ def generate_briefing(
 
         vision_models = [ResNet50SeverityModel()]
 
-    pipeline = PipelineManager(
+    nlp_models = []
+    if payload.audio is not None or payload.text is not None:
+        nlp_models.append(DistilBERTNERModel())
+
+    return PipelineManager(
         audio_models=audio_models,
         vision_models=vision_models,
         nlp_models=nlp_models,
     )
-    return pipeline.process(payload)
+
+def _prompt_for_path(prompt: str) -> Optional[Path]:
+    path_text = input(prompt).strip()
+    if (
+        len(path_text) >= 2
+        and path_text[0] == path_text[-1]
+        and path_text[0] in ("'", '"')
+    ):
+        path_text = path_text[1:-1].strip()
+    return Path(path_text) if path_text else None
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -85,15 +96,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "Provide at least one input."
         )
         if args.audio is None:
-            audio_path = input(
+            args.audio = _prompt_for_path(
                 "Path to the incident audio file [Enter to skip]: "
-            ).strip()
-            args.audio = Path(audio_path) if audio_path else None
+            )
         if args.image is None:
-            image_path = input(
+            args.image = _prompt_for_path(
                 "Path to the incident image file [Enter to skip]: "
-            ).strip()
-            args.image = Path(image_path) if image_path else None
+            )
         if args.text is None:
             text = input(
                 "Incident description or caller text [Enter to skip]: "
@@ -110,10 +119,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if source is not None and not source.is_file():
             parser.error(f"--{argument_name} file does not exist: {source}")
 
-    report = generate_briefing(
-        IncidentPayload(audio=args.audio, image=args.image, text=args.text)
+    payload = IncidentPayload(audio=args.audio, image=args.image, text=args.text)
+    pipeline = _build_pipeline(payload)
+    processing_started = time.perf_counter()
+    report = pipeline.process(payload)
+    report_json = json.dumps(ReportGenerator.to_dict(report), indent=2, default=str)
+    elapsed_seconds = time.perf_counter() - processing_started
+    print(report_json)
+    print(
+        f"Processing completed in {elapsed_seconds:.2f} seconds.",
+        file=sys.stderr,
     )
-    print(json.dumps(ReportGenerator.to_dict(report), indent=2, default=str))
     return 0
 
 

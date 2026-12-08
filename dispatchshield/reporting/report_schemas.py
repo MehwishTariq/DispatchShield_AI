@@ -1,6 +1,6 @@
 """Typed JSON representation of generated briefing reports."""
 
-from typing import Optional, TypedDict
+from typing import Literal, NotRequired, Optional, TypedDict
 
 
 class AudioReportJSON(TypedDict):
@@ -20,20 +20,23 @@ class VisionReportJSON(TypedDict):
     vision_confidence_percent: Optional[float]
 
 
-class CombinedReportJSON(TypedDict):
-    """JSON fields for combined confidence and priority results."""
-
-    confidence_percent: Optional[float]
-    priority_score_percent: float
-    priority_tier: str
-    requires_human_dispatcher_review: bool
-
-
 class BriefingReportJSON(TypedDict):
     """Top-level JSON structure returned for a briefing report."""
 
     summary: str
     audio: AudioReportJSON
     vision: VisionReportJSON
-    combined: CombinedReportJSON
+    priority_probability_percent: float
+    priority_tier: str
+    requires_human_dispatcher_review: bool
     additional_details: dict[str, object]
+    source: NotRequired[Literal["whisper", "direct_text"]]
+    incident_type: NotRequired[
+        Literal["structural_fire", "wildfire", "smoke_gas", "other", "unknown"]
+    ]
+    setting: NotRequired[Literal["indoor", "outdoor", "unknown"]]
+    location_mentions: NotRequired[list[str]]
+    trapped: NotRequired[bool]
+    injuries: NotRequired[bool]
+    urgent_cues: NotRequired[list[str]]
+    raw_text: NotRequired[str]

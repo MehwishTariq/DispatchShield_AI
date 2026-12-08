@@ -2,9 +2,11 @@
 
 from typing import Mapping, Protocol
 
+from dispatchshield.domain.results import PriorityPrediction
+
 
 class PriorityStrategy(Protocol):
-    """Interface for strategies that score extracted incident features."""
+    """Interface for strategies that predict incident priority."""
 
-    def score(self, features: Mapping[str, object]) -> float:
-        """Return a normalized priority score between zero and one."""
+    def predict(self, features: Mapping[str, object]) -> PriorityPrediction:
+        """Return the predicted tier and its normalized score."""

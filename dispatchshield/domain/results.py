@@ -53,11 +53,19 @@ class RawFeaturePayload:
 
 
 @dataclass(frozen=True)
+class PriorityPrediction:
+    """Predicted priority tier and its classifier probability."""
+
+    priority_probability: float
+    priority_tier: str
+
+
+@dataclass(frozen=True)
 class BriefingReport:
     """Final prioritized incident summary."""
 
     summary: str
-    priority_score: float
+    priority_probability: float
     details: Mapping[str, object]
     priority_tier: str = "P4"
     requires_human_dispatcher_review: bool = False
