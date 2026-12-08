@@ -2,7 +2,7 @@
 
 from dispatchshield.models.audio.audio_distress_model import AudioDistressModel
 from dispatchshield.models.audio.audio_engine import DISTRESS_LABELS, IAudioEngine
-from dispatchshield.models.audio.whisper_audio_utils import prepare_whisper_features
+from dispatchshield.models.audio.whisper_model.whisper_audio_utils import prepare_whisper_features
 from dispatchshield.models.base_audio_model import AudioInput, ModelOutput
 
 

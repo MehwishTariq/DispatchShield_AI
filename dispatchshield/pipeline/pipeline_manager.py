@@ -51,6 +51,7 @@ class PipelineManager:
             for model in self._nlp_models:
                 model_outputs.append(dict(model.process(text)))
 
-        features = self._details_extractor.extract(payload, model_outputs)
+        raw_features = self._details_extractor.extract(payload, model_outputs)
+        features = raw_features.as_dict()
         priority_score = self._priority_assigner.assign(features)
         return self._report_generator.generate(features, priority_score)

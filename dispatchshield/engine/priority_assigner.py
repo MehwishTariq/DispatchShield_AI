@@ -1,6 +1,6 @@
 """Priority assignment using a strategy and safety guardrails."""
 
-from typing import Mapping, Optional
+from typing import MutableMapping, Optional
 
 from dispatchshield.engine.shield_guardrail import ShieldGuardrail
 from dispatchshield.engine.strategies.emergency_math_model import EmergencyMathModel
@@ -18,7 +18,7 @@ class PriorityAssigner:
         self._strategy = strategy if strategy is not None else EmergencyMathModel()
         self._guardrail = guardrail if guardrail is not None else ShieldGuardrail()
 
-    def assign(self, features: Mapping[str, object]) -> float:
+    def assign(self, features: MutableMapping[str, object]) -> float:
         score = self._strategy.score(features)
         self._guardrail.verify(features, score)
         return score

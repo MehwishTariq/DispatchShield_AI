@@ -24,7 +24,7 @@ class WhisperEngine(IAudioEngine):
         models_dir: Optional[Path] = None,
     ) -> None:
         self._models_dir = models_dir or (
-            Path(__file__).resolve().parents[2] / "models_files"
+            Path(__file__).resolve().parent / "fine_tuned_config"
         )
         self._model_dir = self._models_dir / "whisper_small_multitask"
         self._hf_cache = self._models_dir / "huggingface_cache"
@@ -69,12 +69,19 @@ class WhisperEngine(IAudioEngine):
         self._models_dir.mkdir(parents=True, exist_ok=True)
         use_saved_model = self._has_saved_model()
         model_source = str(self._model_dir) if use_saved_model else self.MODEL_ID
-        load_options = {} if use_saved_model else {"cache_dir": str(self._hf_cache)}
-        model = WhisperForConditionalGeneration.from_pretrained(
-            model_source,
-            **load_options,
-        )
-        processor = WhisperProcessor.from_pretrained(model_source, **load_options)
+        if use_saved_model:
+            model = WhisperForConditionalGeneration.from_pretrained(model_source)
+            processor = WhisperProcessor.from_pretrained(model_source)
+        else:
+            cache_dir = str(self._hf_cache)
+            model = WhisperForConditionalGeneration.from_pretrained(
+                model_source,
+                cache_dir=cache_dir,
+            )
+            processor = WhisperProcessor.from_pretrained(
+                model_source,
+                cache_dir=cache_dir,
+            )
         return model, processor, use_saved_model
 
     def _load_distress_classifier(

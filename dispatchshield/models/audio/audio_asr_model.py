@@ -3,7 +3,7 @@
 
 from abc import abstractmethod
 
-from dispatchshield.models.base_audio_model import AudioInput, BaseAudioModel
+from dispatchshield.models.base_audio_model import AudioInput, BaseAudioModel, ModelOutput
 
 
 class AudioASRModel(BaseAudioModel):

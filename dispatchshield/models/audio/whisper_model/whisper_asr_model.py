@@ -2,7 +2,7 @@
 
 from dispatchshield.models.audio.audio_asr_model import AudioASRModel
 from dispatchshield.models.audio.audio_engine import IAudioEngine
-from dispatchshield.models.audio.whisper_audio_utils import prepare_whisper_features
+from dispatchshield.models.audio.whisper_model.whisper_audio_utils import prepare_whisper_features
 from dispatchshield.models.base_audio_model import AudioInput, ModelOutput
 
 
