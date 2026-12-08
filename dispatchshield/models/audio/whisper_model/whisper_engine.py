@@ -10,6 +10,7 @@ from dispatchshield.models.audio.audio_engine import (
     IAudioEngine,
     TranscriptionResources,
 )
+from dispatchshield.utilities import prepare_for_inference
 
 
 class WhisperEngine(IAudioEngine):
@@ -57,7 +58,7 @@ class WhisperEngine(IAudioEngine):
         device = self._resolve_device(torch)
         model, processor, use_saved_model = self._load_whisper_assets()
         classifier = self._load_distress_classifier(model, use_saved_model, torch)
-        self._prepare_for_inference(model, classifier, device)
+        prepare_for_inference(model, classifier, device)
         if not use_saved_model:
             self._save_model(model, processor, classifier, torch)
 
@@ -112,13 +113,6 @@ class WhisperEngine(IAudioEngine):
             torch.load(checkpoint, map_location="cpu", weights_only=True)
         )
         return classifier
-
-    @staticmethod
-    def _prepare_for_inference(model: Any, classifier: Any, device: str) -> None:
-        model.to(device)
-        model.eval()
-        classifier.to(device)
-        classifier.eval()
 
     def _cache_resources(
         self,

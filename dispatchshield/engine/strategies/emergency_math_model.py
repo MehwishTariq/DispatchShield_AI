@@ -3,6 +3,7 @@
 from typing import Mapping
 
 from dispatchshield.engine.strategies.priority_strategy import PriorityStrategy
+from dispatchshield.utilities import normalized_feature
 
 
 class EmergencyMathModel(PriorityStrategy):
@@ -30,7 +31,7 @@ class EmergencyMathModel(PriorityStrategy):
 
         visual_value = features.get("severity")
         visual = (
-            self._normalized_feature(features, "severity")
+            normalized_feature(features, "severity")
             if visual_value is not None
             else None
         )
@@ -45,7 +46,6 @@ class EmergencyMathModel(PriorityStrategy):
             return "P3"
         if distress == "low" and (visual is None or visual < 0.50):
             return "P4"
-
         if distress == "medium":
             return "P2" if visual is None else "P3"
         if distress == "low":
@@ -53,12 +53,3 @@ class EmergencyMathModel(PriorityStrategy):
         if visual is not None:
             return "P3" if visual >= 0.50 else "P4"
         return "P4"
-
-    @staticmethod
-    def _normalized_feature(features: Mapping[str, object], name: str) -> float:
-        value = features.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"Priority features must include numeric '{name}'.")
-        if not 0 <= value <= 1:
-            raise ValueError(f"Priority feature '{name}' must be between 0 and 1.")
-        return float(value)

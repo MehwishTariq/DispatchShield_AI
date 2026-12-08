@@ -1,7 +1,11 @@
+import io
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
 
 from dispatchshield.domain.results import IncidentPayload
-from dispatchshield.application import generate_briefing, report_to_dict
+from dispatchshield.application import generate_briefing, main
 from dispatchshield.engine.details_extractor import DetailsExtractor
 from dispatchshield.engine.priority_assigner import PriorityAssigner
 from dispatchshield.engine.strategies.emergency_math_model import EmergencyMathModel
@@ -24,6 +28,31 @@ class DecisionPipelineTests(unittest.TestCase):
         self.assertEqual(report.priority_tier, "P4")
         self.assertTrue(report.requires_human_dispatcher_review)
 
+    def test_running_without_arguments_prompts_for_inputs(self) -> None:
+        output = io.StringIO()
+        report = ReportGenerator().generate({}, 0.25)
+        with (
+            patch(
+                "builtins.input",
+                side_effect=["", "testdata\\fireTest3.jpeg", ""],
+            ),
+            patch(
+                "dispatchshield.application.generate_briefing",
+                return_value=report,
+            ) as generate,
+            redirect_stdout(output),
+        ):
+            result = main([])
+
+        self.assertEqual(result, 0)
+        generate.assert_called_once_with(
+            IncidentPayload(image=Path("testdata\\fireTest3.jpeg"))
+        )
+        self.assertIn("Enter an audio file path", output.getvalue())
+        self.assertIn("Examples: testdata\\audioTest1.mp3", output.getvalue())
+        self.assertIn("Provide at least one input", output.getvalue())
+        self.assertIn('"priority_tier": "P4"', output.getvalue())
+
     def test_report_json_groups_modality_and_combined_values(self) -> None:
         report = ReportGenerator().generate(
             {
@@ -41,7 +70,7 @@ class DecisionPipelineTests(unittest.TestCase):
             1.0,
         )
 
-        report_dict = report_to_dict(report)
+        report_dict = ReportGenerator.to_dict(report)
         self.assertEqual(report_dict["audio"]["distress_level"], "High")
         self.assertEqual(report_dict["audio"]["distress_confidence_percent"], 80.0)
         self.assertEqual(
