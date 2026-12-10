@@ -29,8 +29,8 @@ class TextReportJSON(TypedDict):
     ]
     setting: NotRequired[Literal["indoor", "outdoor", "unknown"]]
     location_mentions: NotRequired[list[str]]
-    trapped: NotRequired[bool]
-    injuries: NotRequired[bool]
+    trapped: NotRequired[Literal["Yes", "No", "N/A"]]
+    injuries: NotRequired[Literal["Yes", "No", "N/A"]]
     urgent_cues: NotRequired[list[str]]
 
 

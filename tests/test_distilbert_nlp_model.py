@@ -18,7 +18,11 @@ from dispatchshield.reporting.report_generator import ReportGenerator
 
 
 class FakeZeroShotClassifier:
+    def __init__(self):
+        self.candidate_calls = []
+
     def __call__(self, text, candidate_labels, hypothesis_template):
+        self.candidate_calls.append(candidate_labels)
         if hypothesis_template != "This incident involves {}.":
             raise AssertionError("Unexpected zero-shot hypothesis template.")
         lowered = text.casefold()
@@ -34,10 +38,14 @@ class FakeZeroShotClassifier:
             elif "inside" in lowered or "indoor" in lowered or "building" in lowered:
                 selected = "indoor or inside a building"
         elif "people are trapped or cannot exit" in candidate_labels:
-            if "trapped" in lowered or "cannot get out" in lowered:
+            if "not trapped" in lowered or "no one is trapped" in lowered:
+                selected = "no one is trapped and everyone can exit"
+            elif "trapped" in lowered or "cannot get out" in lowered:
                 selected = "people are trapped or cannot exit"
         elif "someone is injured or burned" in candidate_labels:
-            if "injured" in lowered or "burned" in lowered:
+            if "not injured" in lowered or "no one is injured" in lowered:
+                selected = "no one is injured or burned"
+            elif "injured" in lowered or "burned" in lowered:
                 selected = "someone is injured or burned"
         elif "no fire trucks or response units are on scene" in candidate_labels:
             if "no fire truck" in lowered:
@@ -103,9 +111,47 @@ class IncidentTextExtractionTests(unittest.TestCase):
             "direct_text",
         )
 
-        self.assertTrue(info.trapped)
-        self.assertTrue(info.injuries)
+        self.assertEqual(info.trapped, "Yes")
+        self.assertEqual(info.injuries, "Yes")
         self.assertEqual(info.source, "direct_text")
+
+    def test_explicit_positive_and_negative_conditions_are_distinguished(self):
+        positive = self.make_extractor().extract_incident_info(
+            "People are trapped inside and one person is injured.",
+            "direct_text",
+        )
+        negative = self.make_extractor().extract_incident_info(
+            "No one is trapped and no one is injured.",
+            "direct_text",
+        )
+
+        self.assertEqual(positive.trapped, "Yes")
+        self.assertEqual(positive.injuries, "Yes")
+        self.assertEqual(negative.trapped, "No")
+        self.assertEqual(negative.injuries, "No")
+
+    def test_unmentioned_conditions_are_not_classified(self):
+        classifier = FakeZeroShotClassifier()
+        extractor = DistilBERTNERModel(
+            device="cpu",
+            classifier=classifier,
+            ner_pipeline=Mock(return_value=[]),
+        )
+
+        info = extractor.extract_incident_info(
+            "Smoke is coming from the building.",
+            "direct_text",
+        )
+
+        self.assertEqual(info.trapped, "N/A")
+        self.assertEqual(info.injuries, "N/A")
+        self.assertFalse(
+            any(
+                "people are trapped or cannot exit" in candidates
+                or "someone is injured or burned" in candidates
+                for candidates in classifier.candidate_calls
+            )
+        )
 
     def test_outdoor_brush_fire_is_classified_as_wildfire(self):
         info = self.make_extractor().extract_incident_info(
@@ -131,8 +177,8 @@ class IncidentTextExtractionTests(unittest.TestCase):
                 "incident_type": "unknown",
                 "setting": "unknown",
                 "location_mentions": [],
-                "trapped": False,
-                "injuries": False,
+                "trapped": "N/A",
+                "injuries": "N/A",
                 "urgent_cues": [],
             },
         )
@@ -157,8 +203,8 @@ class IncidentTextExtractionTests(unittest.TestCase):
 
         self.assertEqual(info.incident_type, "unknown")
         self.assertEqual(info.setting, "unknown")
-        self.assertFalse(info.trapped)
-        self.assertFalse(info.injuries)
+        self.assertEqual(info.trapped, "N/A")
+        self.assertEqual(info.injuries, "N/A")
         self.assertEqual(info.urgent_cues, [])
 
     def test_direct_text_only_reports_extraction_and_keeps_model_inputs_missing(self):
@@ -195,6 +241,8 @@ class IncidentTextExtractionTests(unittest.TestCase):
         )
         self.assertIn("incident_type", text_report)
         self.assertNotIn("source", serialized)
+        self.assertEqual(text_report["trapped"], "N/A")
+        self.assertEqual(text_report["injuries"], "N/A")
 
     def test_models_initialize_once_and_use_configured_device(self):
         classifier = FakeZeroShotClassifier()
@@ -209,6 +257,14 @@ class IncidentTextExtractionTests(unittest.TestCase):
         extractor.extract_incident_info("Another building fire.", "transcript")
 
         self.assertEqual(factory.call_count, 2)
+        self.assertEqual(
+            factory.call_args_list[0].args[0],
+            "zero-shot-classification",
+        )
+        self.assertEqual(
+            factory.call_args_list[0].kwargs["model"],
+            "typeform/distilbert-base-uncased-mnli",
+        )
         self.assertEqual(
             factory.call_args_list[1].args[0],
             "token-classification",

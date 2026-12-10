@@ -145,8 +145,8 @@ class ReportGenerator:
             for name in ("trapped", "injuries"):
                 value = extracted_text_info.get(name)
                 if value is not None:
-                    if not isinstance(value, bool):
-                        raise TypeError(f"Extracted {name} must be a boolean.")
+                    if value not in ("Yes", "No", "N/A"):
+                        raise ValueError(f"Unsupported {name} status: {value!r}.")
                     if name == "trapped":
                         text_report["trapped"] = value
                     else:
