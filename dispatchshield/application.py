@@ -17,7 +17,11 @@ from dispatchshield.reporting.report_generator import ReportGenerator
 
 
 # Assemble only the modality models needed for this incident.
-def _build_pipeline(payload: IncidentPayload) -> PipelineManager:
+def _build_pipeline(
+    payload: IncidentPayload,
+    *,
+    release_audio_models_after_processing: bool = True,
+) -> PipelineManager:
     """Load the required models and build their incident-processing pipeline."""
     audio_models = []
     if payload.audio is not None:
@@ -53,6 +57,7 @@ def _build_pipeline(payload: IncidentPayload) -> PipelineManager:
         audio_models=audio_models,
         vision_models=vision_models,
         nlp_models=nlp_models,
+        release_audio_models_after_processing=release_audio_models_after_processing,
     )
 
 # Remove optional quotes from paths pasted from Windows Explorer.
@@ -86,18 +91,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.audio is None and args.image is None and args.text is None
     ):
         print(
-            "Enter an audio file path, an image file path, incident text, "
-            "or any combination."
-        )
-        print(
-            "File paths can be relative to the current directory "
-            "or absolute paths."
-        )
-        print(r"Examples: testdata\audioTest1.mp3 and testdata\fireTest3.jpeg")
-        print(
-            "Each input is optional; leave it blank to skip. "
-            "Provide at least one input."
-        )
+                "Each input is optional; leave it blank to skip. "
+                "Provide at least one input.\n\n"
+            )
         if args.audio is None:
             args.audio = _prompt_for_path(
                 "Path to the incident audio file [Enter to skip]: "

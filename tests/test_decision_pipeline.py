@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from dispatchshield.domain.results import IncidentPayload, PriorityPrediction
 from dispatchshield.application import _build_pipeline, main
 from dispatchshield.engine.details_extractor import DetailsExtractor
+from dispatchshield.engine.priority_assigner import PriorityAssigner
 from dispatchshield.engine.shield_guardrail import ShieldGuardrail
 from dispatchshield.models.base_audio_model import AudioInput, BaseAudioModel, ModelOutput
 from dispatchshield.models.nlp.distilbert_nlp_model import DistilBERTNERModel
@@ -138,6 +139,64 @@ class DecisionPipelineTests(unittest.TestCase):
         pipeline.process(IncidentPayload(audio=Path("incident.wav")))
 
         self.assertEqual(events, ["audio", "release", "nlp"])
+
+    def test_pipeline_can_keep_audio_models_loaded_for_repeated_runs(self) -> None:
+        audio_model = Mock(spec=BaseAudioModel)
+        audio_model.process.return_value = {"transcript": "Fire reported"}
+        nlp_model = Mock()
+        nlp_model.process.return_value = {"extracted_text_info": {}}
+        priority_assigner = Mock()
+        priority_assigner.assign.return_value = PriorityPrediction(
+            priority_probability=0.8,
+            priority_tier="P2",
+        )
+        pipeline = PipelineManager(
+            audio_models=[audio_model],
+            nlp_models=[nlp_model],
+            priority_assigner=priority_assigner,
+            report_generator=Mock(),
+            release_audio_models_after_processing=False,
+        )
+
+        pipeline.process(IncidentPayload(audio=Path("incident.wav")))
+
+        audio_model.release.assert_not_called()
+        nlp_model.process.assert_called_once()
+
+    def test_pipeline_records_component_timings_when_requested(self) -> None:
+        nlp_model = Mock()
+        nlp_model.process.return_value = {"extracted_text_info": {}}
+        strategy = Mock()
+        strategy.predict.return_value = PriorityPrediction(
+            priority_probability=0.8,
+            priority_tier="P2",
+        )
+        priority_assigner = PriorityAssigner(
+            strategy=strategy,
+            guardrail=Mock(),
+        )
+        pipeline = PipelineManager(
+            nlp_models=[nlp_model],
+            priority_assigner=priority_assigner,
+            report_generator=Mock(),
+        )
+        timings = {}
+
+        pipeline.process(
+            IncidentPayload(text="Fire reported"),
+            timings=timings,
+        )
+
+        self.assertTrue(
+            {
+                "nlp_extraction_seconds",
+                "feature_aggregation_seconds",
+                "priority_fusion_seconds",
+                "guardrail_seconds",
+                "report_generation_seconds",
+            }.issubset(timings)
+        )
+        self.assertTrue(all(duration >= 0 for duration in timings.values()))
 
     def test_running_without_arguments_prompts_for_inputs(self) -> None:
         output = io.StringIO()
