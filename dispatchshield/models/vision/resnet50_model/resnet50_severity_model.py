@@ -19,6 +19,7 @@ SEVERITY_SCORES = {"low": 0.0, "medium": 0.5, "high": 1.0}
 class ResNet50SeverityModel(BaseVisionModel):
     """Classify an image with the bundled fine-tuned ResNet50 weights."""
 
+    # Load the image processor and bundled fine-tuned severity classifier.
     def __init__(self) -> None:
         self._processor = ConvNextImageProcessor.from_pretrained(
             MODEL_PATH,
@@ -30,6 +31,7 @@ class ResNet50SeverityModel(BaseVisionModel):
         )
         self._model.eval()
 
+    # Run image inference and return normalized severity and confidence fields.
     def process(self, image: ImageInput) -> ModelOutput:
         with Image.open(image) as source:
             inputs = self._processor(images=source.convert("RGB"), return_tensors="pt")

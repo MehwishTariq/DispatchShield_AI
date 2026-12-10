@@ -8,6 +8,7 @@ from dispatchshield.domain.results import IncidentPayload, RawFeaturePayload
 class DetailsExtractor:
     """Combines metadata and model outputs into a typed feature payload."""
 
+    # Merge source metadata and model outputs, applying defaults and validation.
     def extract(
         self,
         payload: IncidentPayload,

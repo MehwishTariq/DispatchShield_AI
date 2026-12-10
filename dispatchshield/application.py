@@ -16,6 +16,7 @@ from dispatchshield.pipeline.pipeline_manager import PipelineManager
 from dispatchshield.reporting.report_generator import ReportGenerator
 
 
+# Assemble only the modality models needed for this incident.
 def _build_pipeline(payload: IncidentPayload) -> PipelineManager:
     """Load the required models and build their incident-processing pipeline."""
     audio_models = []
@@ -54,6 +55,7 @@ def _build_pipeline(payload: IncidentPayload) -> PipelineManager:
         nlp_models=nlp_models,
     )
 
+# Remove optional quotes from paths pasted from Windows Explorer.
 def _prompt_for_path(prompt: str) -> Optional[Path]:
     path_text = input(prompt).strip()
     if (
@@ -65,6 +67,7 @@ def _prompt_for_path(prompt: str) -> Optional[Path]:
     return Path(path_text) if path_text else None
 
 
+# Parse inputs, run the incident pipeline, and print its report and duration.
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Generate a prioritized DispatchShield incident briefing."

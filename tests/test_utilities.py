@@ -1,7 +1,13 @@
 import math
 import unittest
+from unittest.mock import patch
 
-from dispatchshield.utilities import distress_level_code, normalized_feature
+from dispatchshield.utilities import (
+    best_scored_label,
+    distress_level_code,
+    normalized_feature,
+    resolve_inference_device,
+)
 
 
 class SharedFeatureUtilityTests(unittest.TestCase):
@@ -25,6 +31,23 @@ class SharedFeatureUtilityTests(unittest.TestCase):
         self.assertIsNone(distress_level_code(float("nan")))
         with self.assertRaises(ValueError):
             distress_level_code("unknown")
+
+    def test_classifier_response_returns_valid_top_label_and_score(self) -> None:
+        self.assertEqual(
+            best_scored_label(
+                {"labels": ["fire", "other"], "scores": [0.8, 0.2]}
+            ),
+            ("fire", 0.8),
+        )
+        with self.assertRaises(ValueError):
+            best_scored_label(
+                {"labels": ["fire"], "scores": [float("nan")]}
+            )
+
+    def test_inference_device_respects_explicit_device_and_auto_selects_cuda(self) -> None:
+        self.assertEqual(resolve_inference_device("cpu"), "cpu")
+        with patch("torch.cuda.is_available", return_value=True):
+            self.assertEqual(resolve_inference_device(), "cuda")
 
 
 if __name__ == "__main__":

@@ -2,9 +2,10 @@
 
 import string
 from dataclasses import asdict, dataclass, field
-from typing import Callable, Literal, Mapping, Optional, TypeVar, cast
+from typing import Callable, Literal, Mapping, Optional, Protocol, Sequence, TypeVar, cast
 
 from dispatchshield.models.base_nlp_model import BaseNLPModel, ModelOutput
+from dispatchshield.utilities import best_scored_label, resolve_inference_device
 
 
 IncidentType = Literal[
@@ -20,6 +21,19 @@ _Pipeline = Callable[..., object]
 _Choice = TypeVar("_Choice")
 
 
+class CandidateTextClassifier(Protocol):
+    """Contract for interchangeable zero-shot or fine-tuned text classifiers."""
+
+    # Score the supplied candidates for one incident text.
+    def classify(
+        self,
+        text: str,
+        candidate_labels: Sequence[str],
+    ) -> tuple[str, float]:
+        """Return the highest-scoring candidate label and its confidence."""
+        ...
+
+
 @dataclass
 class ExtractedTextInfo:
     """Typed incident facts extracted from an exact source text."""
@@ -32,6 +46,34 @@ class ExtractedTextInfo:
     trapped: bool = False
     injuries: bool = False
     urgent_cues: list[str] = field(default_factory=list)
+
+    # Serialize extracted attributes for inclusion in the dispatcher report.
+    def as_dict(self) -> dict[str, object]:
+        """Return a JSON-ready copy of the extracted incident details."""
+        return asdict(self)
+
+
+class _ZeroShotCandidateClassifier:
+    """Adapt a Hugging Face zero-shot pipeline to the classifier contract."""
+
+    # Wrap the Hugging Face pipeline used by the default classifier backend.
+    def __init__(self, pipeline: _Pipeline) -> None:
+        self._pipeline = pipeline
+
+    # Return the top candidate and its validated score from the zero-shot pipeline.
+    def classify(
+        self,
+        text: str,
+        candidate_labels: Sequence[str],
+    ) -> tuple[str, float]:
+        response = self._pipeline(
+            text,
+            candidate_labels=list(candidate_labels),
+            hypothesis_template="This incident involves {}.",
+        )
+        if not isinstance(response, Mapping):
+            raise TypeError("Zero-shot classifier must return a mapping.")
+        return best_scored_label(response)
 
 
 _INCIDENT_CANDIDATES: dict[str, IncidentType] = {
@@ -75,32 +117,34 @@ class DistilBERTNERModel(BaseNLPModel):
     TYPE_THRESHOLD = 0.55
     FLAG_THRESHOLD = 0.60
 
+    # Store optional backends and defer loading Hugging Face pipelines until needed.
     def __init__(
         self,
         device: Optional[str] = None,
-        zero_shot_classifier: Optional[_Pipeline] = None,
+        classifier: Optional[CandidateTextClassifier] = None,
         ner_pipeline: Optional[_Pipeline] = None,
         pipeline_factory: Optional[Callable[..., _Pipeline]] = None,
     ) -> None:
         if device is not None and device not in ("cpu", "cuda"):
             raise ValueError("Text extractor device must be 'cpu' or 'cuda'.")
         self._device = device
-        self._zero_shot_classifier = zero_shot_classifier
+        self._classifier = classifier
         self._ner_pipeline = ner_pipeline
         self._pipeline_factory = pipeline_factory
 
+    # Process caller-provided text through the shared NLP model interface.
     def process(self, text: str) -> ModelOutput:
         """Extract facts from direct caller text through the NLP model contract."""
         return self.process_with_source(text, "direct_text")
 
+    # Preserve whether the input came from a Whisper transcript or caller text.
     def process_with_source(self, text: Optional[str], source: TextSource) -> ModelOutput:
         """Process text while preserving whether it came from audio or a caller."""
         return {
-            "extracted_text_info": serialize_extracted_text_info(
-                self.extract_incident_info(text, source)
-            )
+            "extracted_text_info": self.extract_incident_info(text, source).as_dict()
         }
 
+    # Classify incident details and extract locations without loading models for blank text.
     def extract_incident_info(
         self,
         text: Optional[str],
@@ -113,7 +157,7 @@ class DistilBERTNERModel(BaseNLPModel):
                 source=source,
             )
 
-        self._ensure_pipelines()
+        self._ensure_components()
         incident_type = self._classify_choice(
             text,
             _INCIDENT_CANDIDATES,
@@ -141,78 +185,55 @@ class DistilBERTNERModel(BaseNLPModel):
         result.location_mentions = self._extract_locations(text)
         return result
 
-    def _ensure_pipelines(self) -> None:
-        if self._zero_shot_classifier is not None and self._ner_pipeline is not None:
+    # Initialize missing classifier and NER pipelines once for this model instance.
+    def _ensure_components(self) -> None:
+        if self._classifier is not None and self._ner_pipeline is not None:
             return
-        if self._pipeline_factory is None:
+        pipeline_factory = self._pipeline_factory
+        if pipeline_factory is None:
             from transformers import pipeline
 
-            self._pipeline_factory = cast(Callable[..., _Pipeline], pipeline)
+            pipeline_factory = cast(Callable[..., _Pipeline], pipeline)
+            self._pipeline_factory = pipeline_factory
         if self._device is None:
-            self._device = self._default_device()
-        if self._zero_shot_classifier is None:
-            self._zero_shot_classifier = self._pipeline_factory(
+            self._device = resolve_inference_device()
+        if self._classifier is None:
+            classifier_pipeline = pipeline_factory(
                 "zero-shot-classification",
                 model=self.ZERO_SHOT_MODEL,
                 device=self._device,
             )
+            self._classifier = _ZeroShotCandidateClassifier(classifier_pipeline)
         if self._ner_pipeline is None:
-            self._ner_pipeline = self._pipeline_factory(
-                "ner",
+            self._ner_pipeline = pipeline_factory(
+                "token-classification",
                 model=self.NER_MODEL,
                 aggregation_strategy="simple",
                 device=self._device,
             )
 
+    # Select a candidate class only when its confidence meets the requested threshold.
     def _classify_choice(
         self,
         text: str,
         candidates: Mapping[str, _Choice],
         threshold: float,
     ) -> Optional[_Choice]:
-        response = self._run_zero_shot(text, list(candidates))
-        label, score = self._best_label(response)
+        if self._classifier is None:
+            raise RuntimeError("Incident text classifier was not initialized.")
+        label, score = self._classifier.classify(text, list(candidates))
         if score < threshold:
             return None
         return candidates.get(label)
 
+    # Return whether the positive candidate is sufficiently more likely than its opposite.
     def _classify_flag(self, text: str, positive: str, negative: str) -> bool:
-        response = self._run_zero_shot(text, [positive, negative])
-        label, score = self._best_label(response)
+        if self._classifier is None:
+            raise RuntimeError("Incident text classifier was not initialized.")
+        label, score = self._classifier.classify(text, [positive, negative])
         return label == positive and score >= self.FLAG_THRESHOLD
 
-    def _run_zero_shot(
-        self,
-        text: str,
-        candidate_labels: list[str],
-    ) -> Mapping[str, object]:
-        if self._zero_shot_classifier is None:
-            raise RuntimeError("Zero-shot text classifier was not initialized.")
-        response = self._zero_shot_classifier(
-            text,
-            candidate_labels=candidate_labels,
-            hypothesis_template="This incident involves {}.",
-        )
-        if not isinstance(response, Mapping):
-            raise TypeError("Zero-shot classifier must return a mapping.")
-        return response
-
-    @staticmethod
-    def _best_label(response: Mapping[str, object]) -> tuple[str, float]:
-        labels = response.get("labels")
-        scores = response.get("scores")
-        if (
-            not isinstance(labels, list)
-            or not isinstance(scores, list)
-            or not labels
-            or len(labels) != len(scores)
-            or not isinstance(labels[0], str)
-            or isinstance(scores[0], bool)
-            or not isinstance(scores[0], (float, int))
-        ):
-            raise ValueError("Zero-shot classifier returned malformed labels or scores.")
-        return labels[0], float(scores[0])
-
+    # Collect cleaned, deduplicated location and place spans from NER output.
     def _extract_locations(self, text: str) -> list[str]:
         if self._ner_pipeline is None:
             raise RuntimeError("Location NER pipeline was not initialized.")
@@ -240,14 +261,3 @@ class DistilBERTNERModel(BaseNLPModel):
                 seen.add(normalized)
                 locations.append(location)
         return locations
-
-    @staticmethod
-    def _default_device() -> str:
-        import torch
-
-        return "cuda" if torch.cuda.is_available() else "cpu"
-
-
-def serialize_extracted_text_info(info: ExtractedTextInfo) -> dict[str, object]:
-    """Convert extracted facts to a JSON-compatible dictionary."""
-    return asdict(info)

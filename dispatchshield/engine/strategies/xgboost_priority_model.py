@@ -29,10 +29,12 @@ CLASS_INDEX_TO_PRIORITY = {0: "P1", 1: "P2", 2: "P3", 3: "P4"}
 class XGBoostPriorityModel(PriorityStrategy):
     """Predict priority tiers from audio and vision features with XGBoost."""
 
+    # Load the bundled classifier artifact for subsequent predictions.
     def __init__(self) -> None:
         self._model = XGBClassifier()
         self._model.load_model(MODEL_PATH)
 
+    # Build the ordered feature row and map its highest probability to a tier.
     def predict(self, features: Mapping[str, object]) -> PriorityPrediction:
         """Return the classifier's predicted tier and its probability."""
         distress_code = distress_level_code(features.get("distress_level"))

@@ -13,6 +13,7 @@ from dispatchshield.engine.strategies.xgboost_priority_model import (
 class PriorityAssigner:
     """Predicts incident priority and validates its probability before returning."""
 
+    # Use injected collaborators when supplied, otherwise use project defaults.
     def __init__(
         self,
         strategy: Optional[PriorityStrategy] = None,
@@ -21,6 +22,7 @@ class PriorityAssigner:
         self._strategy = strategy if strategy is not None else XGBoostPriorityModel()
         self._guardrail = guardrail if guardrail is not None else ShieldGuardrail()
 
+    # Predict priority, then apply guardrails to the resulting incident features.
     def assign(self, features: MutableMapping[str, object]) -> PriorityPrediction:
         prediction = self._strategy.predict(features)
         self._guardrail.verify(features, prediction.priority_probability)

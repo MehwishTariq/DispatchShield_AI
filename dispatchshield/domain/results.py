@@ -33,6 +33,7 @@ class RawFeaturePayload:
     text: Optional[str] = None
     extra_features: Mapping[str, object] = field(default_factory=dict)
 
+    # Flatten the typed fields together with model-specific extra features.
     def as_dict(self) -> dict[str, object]:
         """Return all extracted attributes as a mapping for scoring/reporting."""
         features = dict(self.extra_features)

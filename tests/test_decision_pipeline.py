@@ -78,14 +78,16 @@ class DecisionPipelineTests(unittest.TestCase):
     def test_application_generates_report_for_text_only_incident(self) -> None:
         payload = IncidentPayload(text="Smoke in the kitchen")
         zero_shot = Mock(
-            side_effect=lambda text, candidate_labels, **kwargs: {
-                "labels": candidate_labels,
-                "scores": [0.9] + [0.1] * (len(candidate_labels) - 1),
-            }
+            classify=Mock(
+                side_effect=lambda text, candidate_labels: (
+                    candidate_labels[0],
+                    0.9,
+                )
+            )
         )
         text_model = DistilBERTNERModel(
             device="cpu",
-            zero_shot_classifier=zero_shot,
+            classifier=zero_shot,
             ner_pipeline=Mock(return_value=[]),
         )
         report = PipelineManager(nlp_models=[text_model]).process(payload)
@@ -109,6 +111,33 @@ class DecisionPipelineTests(unittest.TestCase):
 
         pipeline_factory.assert_not_called()
         nlp_model.process.assert_not_called()
+
+    def test_pipeline_releases_audio_resources_before_nlp_inference(self) -> None:
+        events = []
+        audio_model = Mock(spec=BaseAudioModel)
+        audio_model.process.side_effect = lambda _audio: (
+            events.append("audio") or {"transcript": "Fire reported"}
+        )
+        audio_model.release.side_effect = lambda: events.append("release")
+        nlp_model = Mock()
+        nlp_model.process.side_effect = lambda _text: (
+            events.append("nlp") or {"extracted_text_info": {}}
+        )
+        priority_assigner = Mock()
+        priority_assigner.assign.return_value = PriorityPrediction(
+            priority_probability=0.8,
+            priority_tier="P2",
+        )
+        pipeline = PipelineManager(
+            audio_models=[audio_model],
+            nlp_models=[nlp_model],
+            priority_assigner=priority_assigner,
+            report_generator=Mock(),
+        )
+
+        pipeline.process(IncidentPayload(audio=Path("incident.wav")))
+
+        self.assertEqual(events, ["audio", "release", "nlp"])
 
     def test_running_without_arguments_prompts_for_inputs(self) -> None:
         output = io.StringIO()
@@ -217,20 +246,32 @@ class DecisionPipelineTests(unittest.TestCase):
         )
 
         report_dict = ReportGenerator.to_dict(report)
-        self.assertEqual(report_dict["audio"]["distress_level"], "High")
-        self.assertEqual(report_dict["audio"]["distress_confidence_percent"], 80.0)
+        self.assertEqual(report_dict["audio"].get("distress_level"), "High")
+        self.assertNotIn("transcript", report_dict["audio"])
         self.assertEqual(
-            report_dict["audio"]["distress_probabilities_percent"], {"High": 80.0}
+            report_dict["audio"].get("distress_confidence_percent"), 80.0
         )
-        self.assertEqual(report_dict["vision"]["severity_percent"], 100.0)
-        self.assertEqual(report_dict["vision"]["vision_confidence_percent"], 70.0)
+        self.assertEqual(
+            report_dict["audio"].get("distress_probabilities_percent"),
+            {"High": 80.0},
+        )
+        self.assertEqual(report_dict["vision"].get("severity_percent"), 100.0)
+        self.assertEqual(report_dict["vision"].get("vision_confidence_percent"), 70.0)
         self.assertEqual(
             report_dict["priority_probability_percent"], 92.0
         )
         self.assertNotIn("combined", report_dict)
         self.assertEqual(report_dict["priority_tier"], "P1")
         self.assertFalse(report_dict["requires_human_dispatcher_review"])
-        self.assertEqual(report_dict["additional_details"], {"entities": ["smoke"]})
+        self.assertNotIn("summary", report_dict)
+        self.assertNotIn("additional_details", report_dict)
+        self.assertEqual(
+            report_dict.get("text"),
+            {
+                "source": "transcription",
+                "raw_text": "Smoke detected",
+            },
+        )
 
     def test_report_uses_fallback_summary_when_text_is_missing(self) -> None:
         report = ReportGenerator().generate(
@@ -242,6 +283,18 @@ class DecisionPipelineTests(unittest.TestCase):
             report.summary,
             "Incident processed; no text summary was available.",
         )
+
+    def test_report_omits_unproduced_modality_fields(self) -> None:
+        report = ReportGenerator().generate(
+            {},
+            PriorityPrediction(priority_probability=0.65, priority_tier="P4"),
+        )
+
+        report_dict = ReportGenerator.to_dict(report)
+
+        self.assertEqual(report_dict["audio"], {})
+        self.assertEqual(report_dict["vision"], {})
+        self.assertNotIn("text", report_dict)
 
     def test_extractor_sets_missing_modality_features_to_none(self) -> None:
         raw_features = DetailsExtractor().extract(
@@ -329,14 +382,16 @@ class DecisionPipelineTests(unittest.TestCase):
                 }
 
         zero_shot = Mock(
-            side_effect=lambda text, candidate_labels, **kwargs: {
-                "labels": candidate_labels,
-                "scores": [0.9] + [0.1] * (len(candidate_labels) - 1),
-            }
+            classify=Mock(
+                side_effect=lambda text, candidate_labels: (
+                    candidate_labels[0],
+                    0.9,
+                )
+            )
         )
         text_model = DistilBERTNERModel(
             device="cpu",
-            zero_shot_classifier=zero_shot,
+            classifier=zero_shot,
             ner_pipeline=Mock(return_value=[]),
         )
         report = PipelineManager(

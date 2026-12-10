@@ -18,6 +18,7 @@ from dispatchshield.reporting.report_generator import ReportGenerator
 class PipelineManager:
     """Runs available modality models and produces a briefing report."""
 
+    # Retain model and service dependencies used to process incident payloads.
     def __init__(
         self,
         audio_models: Sequence[BaseAudioModel] = (),
@@ -34,6 +35,7 @@ class PipelineManager:
         self._priority_assigner = priority_assigner or PriorityAssigner()
         self._report_generator = report_generator or ReportGenerator()
 
+    # Run available modality models, assign priority, and build the final report.
     def process(self, payload: IncidentPayload) -> BriefingReport:
         model_outputs: list[dict[str, object]] = []
         transcript: Optional[str] = None
@@ -45,6 +47,9 @@ class PipelineManager:
                 transcript_value = output.get("transcript")
                 if isinstance(transcript_value, str):
                     transcript = transcript_value
+            if self._nlp_models:
+                for model in self._audio_models:
+                    model.release()
 
         if payload.image is not None:
             for model in self._vision_models:

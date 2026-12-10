@@ -6,6 +6,7 @@ from typing import MutableMapping, Optional
 from dispatchshield.utilities import distress_level_code, normalized_feature
 
 
+# Convert the vision label or normalized severity score to a shared class code.
 def _severity_code(features: MutableMapping[str, object]) -> Optional[int]:
     severity_label = features.get("severity_label")
     if severity_label is not None:
@@ -25,6 +26,7 @@ def _severity_code(features: MutableMapping[str, object]) -> Optional[int]:
 class ShieldGuardrail:
     """Validates priority probabilities and flags conflicting modality signals."""
 
+    # Validate model confidence and flag incidents when modality signals conflict.
     def verify(
         self,
         features: MutableMapping[str, object],

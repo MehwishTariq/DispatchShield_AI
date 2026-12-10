@@ -12,6 +12,7 @@ ModelOutput = Mapping[str, object]
 class BaseVisionModel(ABC):
     """Common contract for image-processing models."""
 
+    # Process an image source and return its extracted features.
     @abstractmethod
     def process(self, image: ImageInput) -> ModelOutput:
         """Process an image and return named features."""

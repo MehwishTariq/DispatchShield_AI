@@ -10,7 +10,7 @@ from dispatchshield.models.audio.audio_engine import (
     IAudioEngine,
     TranscriptionResources,
 )
-from dispatchshield.utilities import prepare_for_inference
+from dispatchshield.utilities import prepare_for_inference, resolve_inference_device
 
 
 class WhisperEngine(IAudioEngine):
@@ -18,6 +18,7 @@ class WhisperEngine(IAudioEngine):
 
     MODEL_ID = "openai/whisper-small"
 
+    # Store model paths and options without loading weights immediately.
     def __init__(
         self,
         device: Optional[str] = None,
@@ -38,24 +39,34 @@ class WhisperEngine(IAudioEngine):
         self._transcription_resources: Optional[TranscriptionResources] = None
         self._distress_classifier_resources: Optional[DistressClassifierResources] = None
 
+    # Load once if needed and return the cached transcription resources.
     def get_transcription_model(self) -> TranscriptionResources:
         self._load()
         if self._transcription_resources is None:
             raise RuntimeError("Whisper transcription model was not initialized.")
         return self._transcription_resources
 
+    # Load once if needed and return the cached distress-classifier resources.
     def get_distress_classifier_model(self) -> DistressClassifierResources:
         self._load()
         if self._distress_classifier_resources is None:
             raise RuntimeError("Whisper distress classifier was not initialized.")
         return self._distress_classifier_resources
 
+    # Drop references to shared weights so later stages can use the freed memory.
+    def release(self) -> None:
+        """Release the cached Whisper model and distress classifier."""
+        self._loaded_whisper_instance = None
+        self._transcription_resources = None
+        self._distress_classifier_resources = None
+
+    # Load, prepare, and cache the shared Whisper and distress model resources.
     def _load(self) -> None:
         if self._loaded_whisper_instance is not None:
             return
 
         import torch
-        device = self._resolve_device(torch)
+        device = resolve_inference_device(self._requested_device)
         model, processor, use_saved_model = self._load_whisper_assets()
         classifier = self._load_distress_classifier(model, use_saved_model, torch)
         prepare_for_inference(model, classifier, device)
@@ -64,6 +75,7 @@ class WhisperEngine(IAudioEngine):
 
         self._cache_resources(model, classifier, processor, device)
 
+    # Load saved local assets when available, otherwise use the Hugging Face model.
     def _load_whisper_assets(self) -> tuple[Any, Any, bool]:
         from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
@@ -85,6 +97,7 @@ class WhisperEngine(IAudioEngine):
             )
         return model, processor, use_saved_model
 
+    # Construct and restore the distress classifier that uses Whisper embeddings.
     def _load_distress_classifier(
         self,
         model: Any,
@@ -114,6 +127,7 @@ class WhisperEngine(IAudioEngine):
         )
         return classifier
 
+    # Store resources so transcription and distress inference share model weights.
     def _cache_resources(
         self,
         model: Any,
@@ -130,11 +144,7 @@ class WhisperEngine(IAudioEngine):
             device,
         )
 
-    def _resolve_device(self, torch: Any) -> str:
-        if self._requested_device == "auto":
-            return "cuda" if torch.cuda.is_available() else "cpu"
-        return self._requested_device
-
+    # Confirm that all required model, processor, tokenizer, and classifier files exist.
     def _has_saved_model(self) -> bool:
         has_weights = any(
             (self._model_dir / filename).is_file()
@@ -157,6 +167,7 @@ class WhisperEngine(IAudioEngine):
             and (self._model_dir / "distress_classifier.pt").is_file()
         )
 
+    # Save the downloaded model and classifier for later local initialization.
     def _save_model(
         self,
         model: Any,

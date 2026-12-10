@@ -8,6 +8,7 @@ SAMPLE_RATE = 16000
 CHUNK_SECONDS = 30
 
 
+# Decode and convert audio into Whisper-compatible mel-spectrogram features.
 def prepare_whisper_features(
     audio: AudioInput,
     processor: Any,
@@ -25,6 +26,7 @@ def prepare_whisper_features(
     return inputs.input_features.to(torch.device(device))
 
 
+# Resample audio to mono 16 kHz and split it into Whisper-sized chunks.
 def load_whisper_audio_chunks(audio: AudioInput) -> list[Any]:
     """Decode an audio file into mono 16 kHz chunks of at most 30 seconds."""
     import av

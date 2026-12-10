@@ -12,7 +12,6 @@ from dispatchshield.engine.strategies.xgboost_priority_model import (
 )
 from dispatchshield.models.nlp.distilbert_nlp_model import (
     DistilBERTNERModel,
-    serialize_extracted_text_info,
 )
 from dispatchshield.pipeline.pipeline_manager import PipelineManager
 from dispatchshield.reporting.report_generator import ReportGenerator
@@ -20,6 +19,8 @@ from dispatchshield.reporting.report_generator import ReportGenerator
 
 class FakeZeroShotClassifier:
     def __call__(self, text, candidate_labels, hypothesis_template):
+        if hypothesis_template != "This incident involves {}.":
+            raise AssertionError("Unexpected zero-shot hypothesis template.")
         lowered = text.casefold()
         selected = candidate_labels[-1]
         if "structural fire or building fire" in candidate_labels:
@@ -52,12 +53,20 @@ class FakeZeroShotClassifier:
             "scores": [score for _, score in ordered],
         }
 
+    def classify(self, text, candidate_labels):
+        response = self(
+            text,
+            candidate_labels,
+            hypothesis_template="This incident involves {}.",
+        )
+        return response["labels"][0], response["scores"][0]
+
 
 class IncidentTextExtractionTests(unittest.TestCase):
     def make_extractor(self, entities=None):
         return DistilBERTNERModel(
             device="cpu",
-            zero_shot_classifier=FakeZeroShotClassifier(),
+            classifier=FakeZeroShotClassifier(),
             ner_pipeline=Mock(return_value=entities or []),
         )
 
@@ -73,7 +82,7 @@ class IncidentTextExtractionTests(unittest.TestCase):
 
         info = extractor.extract_incident_info(
             "Structural fire at Main Street, Springfield. No fire truck on scene.",
-            "whisper",
+            "transcript",
         )
 
         self.assertEqual(info.incident_type, "structural_fire")
@@ -82,7 +91,7 @@ class IncidentTextExtractionTests(unittest.TestCase):
             info.urgent_cues,
             ["no fire trucks or response units on scene"],
         )
-        self.assertEqual(info.source, "whisper")
+        self.assertEqual(info.source, "transcript")
         self.assertEqual(
             info.raw_text,
             "Structural fire at Main Street, Springfield. No fire truck on scene.",
@@ -114,28 +123,30 @@ class IncidentTextExtractionTests(unittest.TestCase):
 
         info = extractor.extract_incident_info("", "direct_text")
 
-        self.assertEqual(serialize_extracted_text_info(info), {
-            "raw_text": "",
-            "source": "direct_text",
-            "incident_type": "unknown",
-            "setting": "unknown",
-            "location_mentions": [],
-            "trapped": False,
-            "injuries": False,
-            "urgent_cues": [],
-        })
+        self.assertEqual(
+            info.as_dict(),
+            {
+                "raw_text": "",
+                "source": "direct_text",
+                "incident_type": "unknown",
+                "setting": "unknown",
+                "location_mentions": [],
+                "trapped": False,
+                "injuries": False,
+                "urgent_cues": [],
+            },
+        )
         factory.assert_not_called()
 
     def test_low_confidence_uses_safe_classification_fallbacks(self):
         classifier = Mock(
-            return_value={
-                "labels": ["structural fire or building fire", "other incident"],
-                "scores": [0.54, 0.46],
-            }
+            classify=Mock(
+                return_value=("structural fire or building fire", 0.54)
+            )
         )
         extractor = DistilBERTNERModel(
             device="cpu",
-            zero_shot_classifier=classifier,
+            classifier=classifier,
             ner_pipeline=Mock(return_value=[]),
         )
 
@@ -174,12 +185,16 @@ class IncidentTextExtractionTests(unittest.TestCase):
         self.assertTrue(model_frame.iloc[0].isna().all())
         self.assertTrue(report.requires_human_dispatcher_review)
         serialized = ReportGenerator.to_dict(report)
-        self.assertEqual(serialized.get("source"), "direct_text")
+        text_report = serialized.get("text")
+        self.assertIsNotNone(text_report)
+        assert text_report is not None
+        self.assertEqual(text_report["source"], "direct_text")
         self.assertEqual(
-            serialized.get("raw_text"),
+            text_report["raw_text"],
             "Smoke inside the building.",
         )
-        self.assertIn("incident_type", serialized)
+        self.assertIn("incident_type", text_report)
+        self.assertNotIn("source", serialized)
 
     def test_models_initialize_once_and_use_configured_device(self):
         classifier = FakeZeroShotClassifier()
@@ -191,9 +206,13 @@ class IncidentTextExtractionTests(unittest.TestCase):
         )
 
         extractor.extract_incident_info("Smoke in a building.", "direct_text")
-        extractor.extract_incident_info("Another building fire.", "whisper")
+        extractor.extract_incident_info("Another building fire.", "transcript")
 
         self.assertEqual(factory.call_count, 2)
+        self.assertEqual(
+            factory.call_args_list[1].args[0],
+            "token-classification",
+        )
         self.assertEqual(factory.call_args_list[0].kwargs["device"], "cuda")
         self.assertEqual(factory.call_args_list[1].kwargs["device"], "cuda")
 

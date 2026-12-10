@@ -9,9 +9,16 @@ from dispatchshield.models.base_audio_model import AudioInput, ModelOutput
 class WhisperASRModel(AudioASRModel):
     """Transcribes audio using the transcription model supplied by an engine."""
 
+    # Retain the shared engine that supplies Whisper resources.
     def __init__(self, audio_engine: IAudioEngine) -> None:
         self._audio_engine = audio_engine
 
+    # Delegate shared-model cleanup to the audio engine.
+    def release(self) -> None:
+        """Release cached resources held by the shared audio engine."""
+        self._audio_engine.release()
+
+    # Prepare audio features, generate transcript tokens, and decode the transcript.
     def process(self, audio: AudioInput) -> ModelOutput:
         import torch
 
