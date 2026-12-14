@@ -53,6 +53,11 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
+## Run in Google Colab
+
+To run the project in Colab, open the
+[DispatchShield Colab notebook](https://colab.research.google.com/drive/1LE8t6axJ2kkAsyfb9FT9RtFIW_9YMRYz?usp=sharing).
+
 ## Run the web app
 
 From the repository root, run:
@@ -139,5 +144,15 @@ dispatchshield/
   scripts/             Pipeline benchmark
 tests/                 Unit and pipeline tests
 testdata/              Sample audio and image inputs
+project_specifications/ Class diagrams and project design material
+project_related_results/ Training results, sample reports, data, and presentation
+TRAINING.md            Links to model-training notebooks and workflow notes
 requirements.txt       Python dependencies
 ```
+
+`TRAINING.md` describes the model-training workflows, which are maintained in
+Google Colab and are separate from running the application. The
+`project_specifications/` folder contains project class diagrams. The
+`project_related_results/` folder contains supporting materials such as model
+training results, generated reports, synthetic priority data, and a project
+presentation.
